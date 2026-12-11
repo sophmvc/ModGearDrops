@@ -8,7 +8,7 @@
   "weapons": true,
   "evenPerMod": true,
   "minValue": 1,
-  "needGroundModel": true,
+  "needGroundModel": false,
   "officialPlugins": [
     "Skyrim.esm",
     "Update.esm",

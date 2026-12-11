@@ -54,9 +54,9 @@ namespace
 	struct Lists
 	{
 		std::vector<std::string> official{ "skyrim.esm", "update.esm", "dawnguard.esm", "hearthfires.esm", "dragonborn.esm", "cc*sse0*", "_resourcepack.esl" };
-		std::vector<std::string> offPlugins, offKeywords;
+		std::vector<std::string> offPlugins, offKeywords, offNames;  // offNames: lower-case parts of item names
 		int minValue = 1;            // value-0 "armor" is mostly effects, body parts and framework pieces
-		bool needGroundModel = true; // ... and so is armor that has no model to lie on the ground
+		bool needGroundModel = false; // ... and so is armor that has no model to lie on the ground
 	} L;
 
 	std::mutex g_lock;
@@ -94,6 +94,7 @@ namespace
 				L.official = std::move(v);
 			L.offPlugins = util::LowerList(j, "offByDefault");
 			L.offKeywords = util::LowerList(j, "excludeKeywords");
+			L.offNames = util::LowerList(j, "excludeNames");
 			if (j.contains("minValue") && j["minValue"].is_number()) L.minValue = static_cast<int>(j["minValue"].get<double>());
 			if (j.contains("needGroundModel") && j["needGroundModel"].is_boolean()) L.needGroundModel = j["needGroundModel"].get<bool>();
 			ReadSettings(j, SDef);
@@ -181,6 +182,14 @@ namespace
 			if (scripted.contains(o->GetFormID())) {
 				++g_skippedScripted;
 				return false;
+			}
+			if (!L.offNames.empty()) {
+				auto n = util::Lower(name);
+				for (auto& w : L.offNames)
+					if (!w.empty() && n.find(w) != std::string::npos) {
+						++g_skippedKeyword;
+						return false;
+					}
 			}
 			if (KeywordOff(o->As<RE::BGSKeywordForm>())) {
 				++g_skippedKeyword;
@@ -372,7 +381,7 @@ namespace
 		for (auto& m : g_mods) off += m.on ? 0 : 1;
 		ig::igText("%d of %d mods drop their items. Untick a mod to keep its items out.", static_cast<int>(g_mods.size()) - off, static_cast<int>(g_mods.size()));
 		if (g_skippedScripted || g_skippedKeyword || g_skippedValue || g_skippedModel)
-			ig::igTextDisabled("Never dropped: %d items with scripts (devices, quest items), %d by keyword, %d worth nothing, %d with no ground model.",
+			ig::igTextDisabled("Never dropped: %d items with scripts (devices, quest items), %d by keyword or name, %d worth nothing, %d with no ground model.",
 				g_skippedScripted, g_skippedKeyword, g_skippedValue, g_skippedModel);
 		ig::igSetNextItemWidth(260.0f);
 		ig::igInputTextWithHint("##filter", "Filter by plugin name", g_filter, sizeof(g_filter), 0, nullptr, nullptr);
@@ -452,7 +461,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
 	SKSE::Init(a_skse, false);
 	util::SetupLog("ModGearDrops");
-	SKSE::log::info("Mod Gear Drops 1.0.1");
+	SKSE::log::info("Mod Gear Drops 1.0.2");
 	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
 	return true;
 }

@@ -5,7 +5,7 @@
 #include "SKSE/SKSE.h"
 
 SKSEPluginInfo(
-    .Version = REL::Version{ 1, 0, 0, 0 },
+    .Version = REL::Version{ 1, 0, 1, 0 },
     .Name = "ModGearDrops",
     .Author = "stonicat",
     .SupportEmail = "",

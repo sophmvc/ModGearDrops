@@ -55,13 +55,15 @@ namespace
 	{
 		std::vector<std::string> official{ "skyrim.esm", "update.esm", "dawnguard.esm", "hearthfires.esm", "dragonborn.esm", "cc*sse0*", "_resourcepack.esl" };
 		std::vector<std::string> offPlugins, offKeywords;
+		int minValue = 1;            // value-0 "armor" is mostly effects, body parts and framework pieces
+		bool needGroundModel = true; // ... and so is armor that has no model to lie on the ground
 	} L;
 
 	std::mutex g_lock;
 	std::vector<Mod> g_mods;
 	std::set<std::string> g_userOn, g_userOff;
 	bool g_ready = false;
-	int g_skippedScripted = 0, g_skippedKeyword = 0, g_drops = 0;
+	int g_skippedScripted = 0, g_skippedKeyword = 0, g_skippedValue = 0, g_skippedModel = 0, g_drops = 0;
 	std::mt19937 g_rng{ std::random_device{}() };
 
 	// ---------------------------------------------------------------- settings
@@ -92,6 +94,8 @@ namespace
 				L.official = std::move(v);
 			L.offPlugins = util::LowerList(j, "offByDefault");
 			L.offKeywords = util::LowerList(j, "excludeKeywords");
+			if (j.contains("minValue") && j["minValue"].is_number()) L.minValue = static_cast<int>(j["minValue"].get<double>());
+			if (j.contains("needGroundModel") && j["needGroundModel"].is_boolean()) L.needGroundModel = j["needGroundModel"].get<bool>();
 			ReadSettings(j, SDef);
 		} else
 			SKSE::log::warn("{} missing: built-in defaults", kDefaults);
@@ -116,86 +120,6 @@ namespace
 		j["on"] = std::vector<std::string>(g_userOn.begin(), g_userOn.end());
 		j["off"] = std::vector<std::string>(g_userOff.begin(), g_userOff.end());
 		util::WriteJson(kUser, j);
-	}
-
-	// ---------------------------------------------------------------- items that carry scripts
-	// The game keeps no flag for that at run time, so each active plugin's WEAP / ARMO groups are read once from disk:
-	// any record (original or override) with a VMAD marks the item. Compressed records are skipped (official masters
-	// only, in practice, and their items are not in the pool anyway).
-	std::unordered_set<RE::FormID> ScanScripted()
-	{
-		std::unordered_set<RE::FormID> out;
-		std::map<std::string, int> compressed;
-		auto* dh = RE::TESDataHandler::GetSingleton();
-		std::vector<RE::TESFile*> files;
-		for (std::uint32_t i = 0; i < dh->GetLoadedModCount(); ++i) files.push_back(dh->GetLoadedMods()[i]);
-		for (std::uint32_t i = 0; i < dh->GetLoadedLightModCount(); ++i) files.push_back(dh->GetLoadedLightMods()[i]);
-		std::vector<char> buf;
-		for (auto* f : files) {
-			if (!f) continue;
-			std::ifstream in(std::filesystem::path("Data") / std::string(f->GetFilename()), std::ios::binary);
-			char hdr[24];
-			if (!in || !in.read(hdr, 24) || std::memcmp(hdr, "TES4", 4) != 0) continue;
-			std::uint32_t sz;
-			std::memcpy(&sz, hdr + 4, 4);
-			in.seekg(sz, std::ios::cur);
-			while (in.read(hdr, 24)) {
-				if (std::memcmp(hdr, "GRUP", 4) != 0) break;
-				std::uint32_t gsize;
-				std::int32_t gtype;
-				std::memcpy(&gsize, hdr + 4, 4);
-				std::memcpy(&gtype, hdr + 12, 4);
-				if (gsize < 24) break;
-				std::streamoff end = static_cast<std::streamoff>(in.tellg()) + (gsize - 24);
-				if (gtype != 0 || (std::memcmp(hdr + 8, "ARMO", 4) != 0 && std::memcmp(hdr + 8, "WEAP", 4) != 0)) {
-					in.seekg(end);
-					continue;
-				}
-				while (static_cast<std::streamoff>(in.tellg()) < end && in.read(hdr, 24)) {
-					std::uint32_t rsize, flags, raw;
-					std::memcpy(&rsize, hdr + 4, 4);
-					std::memcpy(&flags, hdr + 8, 4);
-					std::memcpy(&raw, hdr + 12, 4);
-					if (std::memcmp(hdr, "GRUP", 4) == 0) {
-						in.seekg(rsize >= 24 ? rsize - 24 : 0, std::ios::cur);
-						continue;
-					}
-					if (flags & 0x40000) {  // not inflated (no zlib here): such an item is not checked for scripts
-						++compressed[std::string(f->GetFilename())];
-						in.seekg(rsize, std::ios::cur);
-						continue;
-					}
-					if (rsize > (16u << 20) || static_cast<std::streamoff>(rsize) > end - static_cast<std::streamoff>(in.tellg()))
-						break;  // a damaged record: leave the rest of this group
-					buf.resize(rsize);
-					if (!in.read(buf.data(), rsize)) break;
-					std::size_t o = 0;
-					std::uint32_t big = 0;
-					while (o + 6 <= rsize) {
-						std::uint16_t n;
-						std::memcpy(&n, &buf[o + 4], 2);
-						std::uint32_t len = big ? big : n;
-						big = 0;
-						if (std::memcmp(&buf[o], "XXXX", 4) == 0 && o + 10 <= rsize) {
-							std::memcpy(&big, &buf[o + 6], 4);
-							o += 6 + n;
-							continue;
-						}
-						if (std::memcmp(&buf[o], "VMAD", 4) == 0) {
-							out.insert(f->GetRuntimeFormID(raw));
-							break;
-						}
-						o += 6 + len;
-					}
-				}
-				in.clear();
-				in.seekg(end);
-			}
-		}
-		for (auto& [file, n] : compressed)
-			if (!util::AnyGlob(L.official, util::Lower(file)))
-				SKSE::log::warn("{}: {} compressed armor / weapon records not checked for scripts", file, n);
-		return out;
 	}
 
 	// ---------------------------------------------------------------- the pool
@@ -239,7 +163,7 @@ namespace
 		auto t0 = std::chrono::steady_clock::now();
 		std::unordered_set<RE::FormID> scripted;
 		try {
-			scripted = ScanScripted();
+			scripted = util::ScanScripted(L.official);
 		} catch (const std::exception& e) {
 			SKSE::log::error("reading the plugins for scripts failed ({}): no item is left out for scripts", e.what());
 		}
@@ -248,6 +172,10 @@ namespace
 		auto modItem = [&](RE::TESBoundObject* o, std::string& file) {
 			const char* name = o->GetName();
 			if (!name || !*name) return false;
+			if (o->GetGoldValue() < L.minValue) {
+				++g_skippedValue;
+				return false;
+			}
 			file = util::FileOf(o);
 			if (file.empty() || util::AnyGlob(L.official, util::Lower(file))) return false;
 			if (scripted.contains(o->GetFormID())) {
@@ -264,7 +192,16 @@ namespace
 		for (auto* a : dh->GetFormArray<RE::TESObjectARMO>()) {
 			if (!a || (a->formFlags & kNonPlayableRecord) || a->armorAddons.empty() || a->GetSlotMask() == RE::BGSBipedObjectForm::BipedObjectSlot::kNone)
 				continue;
-			if (a->templateArmor || !modItem(a, file)) continue;
+			if (a->templateArmor) continue;
+			if (L.needGroundModel) {
+				const char* g0 = a->worldModels[0].GetModel();
+				const char* g1 = a->worldModels[1].GetModel();
+				if ((!g0 || !*g0) && (!g1 || !*g1)) {
+					++g_skippedModel;
+					continue;
+				}
+			}
+			if (!modItem(a, file)) continue;
 			bool f = HasModelFor(a, RE::SEXES::kFemale), m = HasModelFor(a, RE::SEXES::kMale);
 			if (!f && !m) continue;
 			auto& mod = ModFor(by, file);
@@ -287,8 +224,8 @@ namespace
 		for (auto& m : g_mods)
 			m.on = g_userOn.contains(m.key) ? true : g_userOff.contains(m.key) ? false : m.defOn;
 		auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-		SKSE::log::info("pool: about {} items from {} mods ({} ms); left out: {} with scripts, {} by keyword", items, g_mods.size(), ms,
-			g_skippedScripted, g_skippedKeyword);
+		SKSE::log::info("pool: about {} items from {} mods ({} ms); left out: {} with scripts, {} by keyword, {} below value {}, {} without a ground model",
+			items, g_mods.size(), ms, g_skippedScripted, g_skippedKeyword, g_skippedValue, L.minValue, g_skippedModel);
 		for (auto& m : g_mods)
 			SKSE::log::info("  {:<44} women {:>4}  men {:>4}  weapons {:>4}  {}", m.name, m.female.size(), m.male.size(), m.weapons.size(), m.on ? "on" : "off");
 	}
@@ -434,8 +371,9 @@ namespace
 		int off = 0;
 		for (auto& m : g_mods) off += m.on ? 0 : 1;
 		ig::igText("%d of %d mods drop their items. Untick a mod to keep its items out.", static_cast<int>(g_mods.size()) - off, static_cast<int>(g_mods.size()));
-		if (g_skippedScripted || g_skippedKeyword)
-			ig::igTextDisabled("Never dropped: %d items with scripts (devices, quest items), %d by keyword.", g_skippedScripted, g_skippedKeyword);
+		if (g_skippedScripted || g_skippedKeyword || g_skippedValue || g_skippedModel)
+			ig::igTextDisabled("Never dropped: %d items with scripts (devices, quest items), %d by keyword, %d worth nothing, %d with no ground model.",
+				g_skippedScripted, g_skippedKeyword, g_skippedValue, g_skippedModel);
 		ig::igSetNextItemWidth(260.0f);
 		ig::igInputTextWithHint("##filter", "Filter by plugin name", g_filter, sizeof(g_filter), 0, nullptr, nullptr);
 		auto filter = util::Lower(g_filter);
@@ -514,7 +452,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
 	SKSE::Init(a_skse, false);
 	util::SetupLog("ModGearDrops");
-	SKSE::log::info("Mod Gear Drops 1.0.0");
+	SKSE::log::info("Mod Gear Drops 1.0.1");
 	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
 	return true;
 }

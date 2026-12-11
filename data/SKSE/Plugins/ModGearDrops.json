@@ -7,6 +7,8 @@
   "armor": true,
   "weapons": true,
   "evenPerMod": true,
+  "minValue": 1,
+  "needGroundModel": true,
   "officialPlugins": [
     "Skyrim.esm",
     "Update.esm",
@@ -24,7 +26,19 @@
     "PamaPrisonAlternative*",
     "submissivelola*",
     "AddItemMenu*",
-    "TavernGames*"
+    "TavernGames*",
+    "PrisonAlternative*",
+    "Schlongs of Skyrim*",
+    "OBody*",
+    "3BBB*",
+    "HDT SMP Object*",
+    "BaboInteractiveDia*",
+    "sr_FillHerUp*",
+    "Magic Portal Dicks*",
+    "RailLight*",
+    "ToastGuroOutfits*",
+    "SLPGN*",
+    "Player Death Aftermath*"
   ],
   "excludeKeywords": [
     "zad_*",

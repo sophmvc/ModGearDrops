@@ -8,7 +8,10 @@
 #include "SKSE/SKSE.h"
 #include <nlohmann/json.hpp>
 #include <spdlog/sinks/basic_file_sink.h>
+#include <cstring>
 #include <filesystem>
+#include <map>
+#include <unordered_set>
 #include <fstream>
 #include <string>
 #include <string_view>
@@ -147,4 +150,85 @@ namespace util
 		spdlog::set_default_logger(std::move(log));
 		spdlog::set_pattern("[%H:%M:%S.%e] [%l] %v");
 	}
+
+	// ---------------------------------------------------------------- items that carry scripts
+	// The game keeps no flag for that at run time, so each active plugin's WEAP / ARMO / AMMO groups are read once from disk:
+	// any record (original or override) with a VMAD marks the item. Compressed records are skipped (official masters
+	// only, in practice, and their items are not in the pool anyway).
+	inline std::unordered_set<RE::FormID> ScanScripted(const std::vector<std::string>& official)
+	{
+		std::unordered_set<RE::FormID> out;
+		std::map<std::string, int> compressed;
+		auto* dh = RE::TESDataHandler::GetSingleton();
+		std::vector<RE::TESFile*> files;
+		for (std::uint32_t i = 0; i < dh->GetLoadedModCount(); ++i) files.push_back(dh->GetLoadedMods()[i]);
+		for (std::uint32_t i = 0; i < dh->GetLoadedLightModCount(); ++i) files.push_back(dh->GetLoadedLightMods()[i]);
+		std::vector<char> buf;
+		for (auto* f : files) {
+			if (!f) continue;
+			std::ifstream in(std::filesystem::path("Data") / std::string(f->GetFilename()), std::ios::binary);
+			char hdr[24];
+			if (!in || !in.read(hdr, 24) || std::memcmp(hdr, "TES4", 4) != 0) continue;
+			std::uint32_t sz;
+			std::memcpy(&sz, hdr + 4, 4);
+			in.seekg(sz, std::ios::cur);
+			while (in.read(hdr, 24)) {
+				if (std::memcmp(hdr, "GRUP", 4) != 0) break;
+				std::uint32_t gsize;
+				std::int32_t gtype;
+				std::memcpy(&gsize, hdr + 4, 4);
+				std::memcpy(&gtype, hdr + 12, 4);
+				if (gsize < 24) break;
+				std::streamoff end = static_cast<std::streamoff>(in.tellg()) + (gsize - 24);
+				if (gtype != 0 || (std::memcmp(hdr + 8, "ARMO", 4) != 0 && std::memcmp(hdr + 8, "WEAP", 4) != 0 && std::memcmp(hdr + 8, "AMMO", 4) != 0)) {
+					in.seekg(end);
+					continue;
+				}
+				while (static_cast<std::streamoff>(in.tellg()) < end && in.read(hdr, 24)) {
+					std::uint32_t rsize, flags, raw;
+					std::memcpy(&rsize, hdr + 4, 4);
+					std::memcpy(&flags, hdr + 8, 4);
+					std::memcpy(&raw, hdr + 12, 4);
+					if (std::memcmp(hdr, "GRUP", 4) == 0) {
+						in.seekg(rsize >= 24 ? rsize - 24 : 0, std::ios::cur);
+						continue;
+					}
+					if (flags & 0x40000) {  // not inflated (no zlib here): such an item is not checked for scripts
+						++compressed[std::string(f->GetFilename())];
+						in.seekg(rsize, std::ios::cur);
+						continue;
+					}
+					if (rsize > (16u << 20) || static_cast<std::streamoff>(rsize) > end - static_cast<std::streamoff>(in.tellg()))
+						break;  // a damaged record: leave the rest of this group
+					buf.resize(rsize);
+					if (!in.read(buf.data(), rsize)) break;
+					std::size_t o = 0;
+					std::uint32_t big = 0;
+					while (o + 6 <= rsize) {
+						std::uint16_t n;
+						std::memcpy(&n, &buf[o + 4], 2);
+						std::uint32_t len = big ? big : n;
+						big = 0;
+						if (std::memcmp(&buf[o], "XXXX", 4) == 0 && o + 10 <= rsize) {
+							std::memcpy(&big, &buf[o + 6], 4);
+							o += 6 + n;
+							continue;
+						}
+						if (std::memcmp(&buf[o], "VMAD", 4) == 0) {
+							out.insert(f->GetRuntimeFormID(raw));
+							break;
+						}
+						o += 6 + len;
+					}
+				}
+				in.clear();
+				in.seekg(end);
+			}
+		}
+		for (auto& [file, n] : compressed)
+			if (!AnyGlob(official, Lower(file)))
+				SKSE::log::warn("{}: {} compressed armor / weapon records not checked for scripts", file, n);
+		return out;
+	}
+
 }

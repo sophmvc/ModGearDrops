@@ -1,0 +1,35 @@
+{
+  "_readme": "Mod Gear Drops defaults. Your choices from the SKSE Menu Framework page go to ModGearDrops_User.json (next to this file, or in MO2's overwrite folder) and win over these. who: 0 everyone, 1 women, 2 men. fit: 0 the player's body, 1 the body of the one who drops it, 2 anyone. Plugin names and keywords take * and ?.",
+  "chance": 10,
+  "who": 0,
+  "fit": 0,
+  "hostileOnly": true,
+  "armor": true,
+  "weapons": true,
+  "evenPerMod": true,
+  "officialPlugins": [
+    "Skyrim.esm",
+    "Update.esm",
+    "Dawnguard.esm",
+    "HearthFires.esm",
+    "Dragonborn.esm",
+    "cc*sse0*",
+    "_ResourcePack.esl"
+  ],
+  "offByDefault": [
+    "Devious Devices*",
+    "ZaZAnimationPack*",
+    "SexLab*",
+    "PamaFurniture*",
+    "PamaPrisonAlternative*",
+    "submissivelola*",
+    "AddItemMenu*",
+    "TavernGames*"
+  ],
+  "excludeKeywords": [
+    "zad_*",
+    "zbf*",
+    "SexLabNoStrip",
+    "VendorNoSale"
+  ]
+}
